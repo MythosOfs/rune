@@ -933,3 +933,44 @@ fn rest_and_trim_after_parking_memo_then_same_topo_commits_stay_in_sync() {
         }
     }
 }
+
+/// A virtual list inserted before an existing one gets higher slots, so the tree walk in `fill_fits`
+/// meets the lists out of slot order. The clean-span scan must still stop at both of them.
+#[cfg(feature = "virtual-list")]
+#[test]
+fn virtual_lists_out_of_slot_order_stop_clean_spans() {
+    fn list(name: &'static str) -> El {
+        col().key(name).w_full().growth(crate::GrowthSpec::default()).virtual_rows(
+            3,
+            20.0,
+            move |_: &bool, i| format!("{name}-{i}").into(),
+            |_: &bool, i| el().size(100.0, 20.0).child(text(format!("row {i}"))),
+        )
+    }
+    fn view(show_first: &bool, _: &mut Cx<bool>) -> El {
+        let mut root = col().w_full().h_full();
+        if *show_first {
+            root = root.child(list("first"));
+        }
+        root.child(list("second"))
+    }
+
+    let mut rt = Runtime::new(false, view, (400.0, 300.0), Env::new(true, 1.0));
+    rt.set_paint_keep_strict(true);
+    rt.frame(DT);
+    rt.update(|show_first, _| *show_first = true);
+    rt.frame(DT);
+    assert!(
+        node_idx(&rt, "first") > node_idx(&rt, "second"),
+        "the lists must be out of slot order"
+    );
+
+    let mut fast = false;
+    for _ in 0..8 {
+        rt.core_mut().clear_idle_stamp_for_test();
+        rt.frame(DT);
+        fast |= rt.core().paint.keep.or_init().last_clean_span_fast;
+        assert_eq!(rt.paint_keep_mismatches(), 0);
+    }
+    assert!(fast, "the clean-span scan never ran");
+}

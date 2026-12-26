@@ -1,0 +1,1 @@
+- Runtime / paint: sort `PaintKeep::virtual_list_nodes` after the full tree walk in `fill_fits`, so the clean-span scan stops at every virtual list when tree order and slot order differ. Fixes the debug assertion "clean span own mismatch"; without assertions the skipped list got the default own key.
