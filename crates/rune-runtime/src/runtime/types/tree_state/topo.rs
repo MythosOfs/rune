@@ -1363,4 +1363,52 @@ mod tests {
         #[cfg(debug_assertions)]
         tree.debug_verify_parked_topo();
     }
+
+    /// `parked_bits` only grows when a slot parks, so it can be shorter than the slot storage.
+    /// Truncation must not apply the tail mask of the slot length to an earlier word.
+    #[test]
+    fn truncation_keeps_parked_bits_when_parked_words_lag_behind_slots() {
+        for rollback in [true, false] {
+            let mut tree = TreeState::new();
+            let mut undo = crate::runtime::types::CommitUndo::default();
+            let mut delta = crate::runtime::types::CommitDelta::default();
+            let mut add = |tree: &mut TreeState, undo: &mut _, delta: &mut _, s: usize| {
+                let n = named_node(tree, 100 + s as u64, &format!("r/n{s}"));
+                tree.insert_slot(s, n, None, undo, delta);
+                if s > 0 {
+                    tree.attach_child_tail(if s == 41 { 40 } else { 0 }, s, undo, delta);
+                }
+            };
+            for s in 0..50 {
+                add(&mut tree, &mut undo, &mut delta, s);
+            }
+            tree.set_root_slot(Some(0));
+            tree.mark_topo_synced();
+            undo.clear();
+            delta.clear();
+
+            // Park [40, 41] while the tree fits one word, then grow live storage to 70 slots.
+            tree.save_commit_scalars(&mut undo);
+            tree.stage_park_subtree(&[40], &[40, 41], &mut undo, &mut delta);
+            tree.parked_node_mut(40).set_parent(None);
+            for s in 50..70 {
+                add(&mut tree, &mut undo, &mut delta, s);
+            }
+            tree.mark_topo_synced();
+            undo.clear();
+            delta.clear();
+            assert_eq!(tree.parked_count(), 2);
+
+            if rollback {
+                tree.save_commit_scalars(&mut undo);
+                add(&mut tree, &mut undo, &mut delta, 70);
+                tree.rollback_undo(&mut undo);
+            } else {
+                tree.truncate_slots_for_test(69);
+            }
+            assert_eq!(tree.parked_count(), 2, "rollback={rollback}");
+            assert!(tree.is_parked(40) && tree.is_parked(41));
+            assert_eq!(tree.parked_node(41).parent(), Some(40));
+        }
+    }
 }
