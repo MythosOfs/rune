@@ -869,6 +869,44 @@ fn hidden_cleared_bit_skips_walk_without_allocating_hidden_stack() {
     assert!(!st.meta[panel.0 as usize].is_hidden_cleared());
     assert_eq!(st.hidden_cleared_count(), 0);
 }
+/// The aborted commit shows the only `HIDDEN_CLEARED` panel, so the count is already `0` when the
+/// undo restores its flagged meta. A flag left behind would underflow the count on the next commit.
+#[test]
+fn full_commit_abort_clears_restored_hidden_cleared_bit_when_count_is_zero() {
+    let mut st = LayoutStore::new();
+    let leaf = |inp, _ctx: Option<usize>, s: &LayoutStyle| {
+        crate::compute_leaf_layout(inp, s, |_, _| Size::ZERO)
+    };
+    let mut shown = LayoutStyle::rune_base(FlexDirection::Row);
+    shown.set_size(Size::new(length(100.0), length(60.0)));
+    let mut hidden = shown.clone();
+    hidden.set_hidden(true);
+    let mut root_s = LayoutStyle::rune_base(FlexDirection::Column);
+    root_s.set_size(Size::new(length(300.0), length(200.0)));
+    let flatten = |st: &mut LayoutStore, panel_s: &LayoutStyle| {
+        st.begin_commit();
+        let m = st.begin_children();
+        let (panel, _) = st.sync_node(2, 1, panel_s.clone(), None, false, m, true);
+        let m = st.begin_children();
+        st.push_child(panel);
+        let (root, _) = st.sync_node(1, 0, root_s.clone(), None, false, m, true);
+        (root, panel)
+    };
+    let (root, panel) = flatten(&mut st, &hidden);
+    st.finish_flatten();
+    st.compute_layout(root, Size::MAX_CONTENT, leaf);
+    assert_eq!(st.hidden_cleared_count(), 1);
+
+    flatten(&mut st, &shown);
+    assert_eq!(st.hidden_cleared_count(), 0);
+    st.abort_full_commit();
+    assert!(!st.meta[panel.0 as usize].is_hidden_cleared());
+
+    flatten(&mut st, &shown);
+    st.finish_flatten();
+    st.compute_layout(root, Size::MAX_CONTENT, leaf);
+    assert_eq!(st.box_layout(panel).w, 100.0);
+}
 #[test]
 fn frame_stacks_unwind_restores_buffers_and_cold_only_partial_abort() {
     use std::panic::{AssertUnwindSafe, catch_unwind};

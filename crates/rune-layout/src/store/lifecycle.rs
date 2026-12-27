@@ -635,6 +635,8 @@ impl LayoutStore {
             let idx = u.slot as usize;
             if idx < saved_meta_len {
                 self.meta[idx] = u.meta;
+                // The aborted commit may have cleared the last flag, leaving the count below at 0.
+                self.meta[idx].clear_hidden_cleared();
                 self.leaf_hashes[idx] = u.leaf_hash;
                 self.born_commit[idx] = u.born_commit;
                 dirty_slots.push(u.slot);
