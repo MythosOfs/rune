@@ -11,6 +11,7 @@ mod fp16;
 mod glyph;
 mod image;
 mod layers;
+mod linear;
 mod scratch;
 mod segments;
 mod shadow_spans;
@@ -489,6 +490,7 @@ impl Painter<'_, '_> {
         let (dither, srgb_blend) = (self.dither_on(), self.scene.srgb_blend);
         let dither_grad_span = gradient_row && dither && i.fill != i.uv;
         let radial_row = kind == Kind::Radial && !dither && i.uv[2] == 0.0 && i.uv[0] == 0.0 && (i.rect[0] + i.rect[2] * 0.5).is_finite();
+        let mut linear = if kind == Kind::Radial { linear::LinearRow::new(i, r[0], r[2], dither) } else { None };
         let segs = self.segments(r, solid, clip);
         for (y, seg) in row_segments(&segs, r[1]..r[3]) {
             if seg.vis.is_empty() { continue; }
@@ -507,7 +509,9 @@ impl Painter<'_, '_> {
             let span_c = if row_alpha == 1.0 { c } else { c.map(|v| v * row_alpha) };
             for (va, vb) in seg.vis.iter() {
                 for x in va..ia.clamp(va, vb) { self.pixel(i, kind, clip, whole, row_alpha, x, y); }
-                if kind == Kind::Radial && !radial_row {
+                if let Some(row) = &mut linear {
+                    self.linear_span(row, i, y, ia.max(va), ib.min(vb), row_alpha);
+                } else if kind == Kind::Radial && !radial_row {
                     // A gradient's colour moves along the span; only its coverage is whole there.
                     for x in ia.max(va)..ib.min(vb) {
                         let c = shade::radial(i, [x as f32 + 0.5, py], true, dither, srgb_blend);

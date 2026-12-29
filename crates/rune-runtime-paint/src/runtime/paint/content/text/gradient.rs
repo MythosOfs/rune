@@ -209,8 +209,7 @@ impl LinearSampler {
 
         let box_w = grad_box[2].max(1.0);
         let box_h = grad_box[3].max(1.0);
-        let (sin, cos) = grad.angle().sin_cos();
-        let (dx, dy) = (sin, -cos);
+        let [dx, dy] = crate::gradient::angle_direction(grad.angle());
         let span = (dx.abs() * box_w + dy.abs() * box_h).max(1e-3);
         Some(Self {
             stops,

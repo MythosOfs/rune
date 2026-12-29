@@ -9,6 +9,7 @@ use rune_core::BlendMode;
 use rune_core::color::{srgb_decode, srgb_encode};
 
 use crate::blend::{fill_row, q, steps};
+use crate::shade::{Alpha, Gamut};
 
 #[inline]
 fn clamp01(v: f32) -> f32 {
@@ -293,8 +294,8 @@ pub(crate) fn add_row(row: &mut [u8], c: [f32; 4], linear: bool) {
 #[inline]
 pub(crate) fn decode_image_texel_linear(
     c: [u8; 4],
-    premultiplied: bool,
-    gamut: u8,
+    alpha: Alpha,
+    gamut: Gamut,
     decoded: &[f32; 256],
 ) -> [f32; 4] {
     let a = c[3] as f32 * (1.0 / 255.0);
@@ -302,11 +303,14 @@ pub(crate) fn decode_image_texel_linear(
         return [0.0; 4];
     }
     let raw = [decoded[c[0] as usize], decoded[c[1] as usize], decoded[c[2] as usize]];
-    let pm = if premultiplied { raw } else { [raw[0] * a, raw[1] * a, raw[2] * a] };
+    let pm = match alpha {
+        Alpha::Premultiplied => raw,
+        Alpha::Straight => [raw[0] * a, raw[1] * a, raw[2] * a],
+    };
     let [r, g, b] = match gamut {
-        1 => rune_core::color::linear_p3_to_srgb(pm),
-        2 => rune_core::color::linear_bt2020_to_srgb(pm),
-        _ => pm,
+        Gamut::DisplayP3 => rune_core::color::linear_p3_to_srgb(pm),
+        Gamut::Bt2020 => rune_core::color::linear_bt2020_to_srgb(pm),
+        Gamut::Srgb => pm,
     };
     [r, g, b, a]
 }

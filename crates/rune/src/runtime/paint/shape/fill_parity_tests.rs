@@ -314,8 +314,7 @@ fn ref_push_linear_gradient(
             }
             let (bw, bh) = ((x1 - x0).max(0.0), (y1 - y0).max(0.0));
             let (cx, cy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
-            let (sin, cos) = angle.sin_cos();
-            let (dx, dy) = (sin, -cos);
+            let [dx, dy] = rune_core::gradient::angle_direction(angle);
             let half_span = (dx.abs() * bw + dy.abs() * bh) * 0.5;
             let mut a = [cx - dx * half_span, cy - dy * half_span];
             let mut b = [cx + dx * half_span, cy + dy * half_span];

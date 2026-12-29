@@ -16,6 +16,9 @@ mod x86;
 #[cfg(test)]
 mod lanes_tests;
 
+#[cfg(target_arch = "x86_64")]
+pub(super) use lanes::has_avx2;
+
 use super::raster::{LCD_MEAN_ENTRIES, unit_opacity};
 
 /// Adding 1.5 × 2²³ to a float in [0, 255] rounds it to an integer, ties to even, in the default

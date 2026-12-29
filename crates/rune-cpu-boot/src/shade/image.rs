@@ -6,26 +6,50 @@ use super::{clamp01, mix4, scale4, sd_rounded};
 use rune_paint::Instance;
 use rune_paint::shader_consts;
 
-/// Source gamut tag decoded from `KIND_IMAGE` `params.z` (`0` = sRGB, `1` = Display P3, `2` = BT.2020).
+/// Source colour space decoded from `KIND_IMAGE` `params.z` and the image flags.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Gamut {
+    Srgb,
+    DisplayP3,
+    Bt2020,
+}
+
+/// Whether a texel's RGB is already multiplied by its alpha (`shader.wgsl` `g.flags.x > 0.5`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Alpha {
+    Straight,
+    Premultiplied,
+}
+
+/// Source gamut decoded from `KIND_IMAGE` image flags.
 #[inline]
-pub(super) fn image_gamut_from_flags(flags: u32) -> u8 {
+pub(super) fn image_gamut_from_flags(flags: u32) -> Gamut {
     if (flags & shader_consts::IMAGE_FLAG_BT2020) != 0 {
-        2
+        Gamut::Bt2020
     } else if (flags & shader_consts::IMAGE_FLAG_DISPLAY_P3) != 0 {
-        1
+        Gamut::DisplayP3
     } else {
-        0
+        Gamut::Srgb
     }
 }
 
-/// One `Rgba8UnormSrgb` texel premultiplied in sRGB encoding (`shader.wgsl` `g.flags.x > 0.5`).
-/// Straight alpha unless `premultiplied`; `gamut` `1`/`2` convert linear Display P3/BT.2020 to sRGB.
+#[inline]
+pub(super) fn image_alpha_from_flags(flags: u32) -> Alpha {
+    if (flags & shader_consts::IMAGE_FLAG_PREMULTIPLIED) != 0 {
+        Alpha::Premultiplied
+    } else {
+        Alpha::Straight
+    }
+}
+
+/// One `Rgba8UnormSrgb` texel premultiplied in sRGB encoding. Wide-gamut sources convert linear
+/// Display P3/BT.2020 to sRGB.
 #[cfg(any(test, feature = "test-hooks"))]
 fn image_texel(
     page: &super::super::Image<'_>,
     t: [i32; 2],
-    premultiplied: bool,
-    gamut: u8,
+    alpha: Alpha,
+    gamut: Gamut,
 ) -> [f32; 4] {
     if t[0] < 0 || t[1] < 0 || t[0] as u32 >= page.width {
         return [0.0; 4];
@@ -42,29 +66,32 @@ fn image_texel(
     };
     decode_texel_bytes(
         [c[0], c[1], c[2], c[3]],
-        premultiplied,
+        alpha,
         gamut,
-        srgb_tables(),
+        srgb_table(),
     )
 }
 
-/// Decodes one `Rgba8UnormSrgb` texel using pre-fetched sRGB tables. Straight-alpha sRGB uses
+/// Decodes one `Rgba8UnormSrgb` texel using the pre-fetched sRGB table. Straight-alpha sRGB uses
 /// exact `byte / 255.0` (matching `shader.wgsl`'s `images_plain` view); premultiplied and
-/// wide-gamut (`gamut == 1` Display P3, `gamut == 2` BT.2020) keep hardware decode + `srgb_encode`.
+/// wide-gamut (Display P3, BT.2020) keep hardware decode + `srgb_encode`.
 #[inline]
 pub(super) fn decode_texel_bytes(
     c: [u8; 4],
-    premultiplied: bool,
-    gamut: u8,
-    tables: &([f32; 256], [f32; 256]),
+    alpha: Alpha,
+    gamut: Gamut,
+    decoded: &[f32; 256],
 ) -> [f32; 4] {
+    if gamut == Gamut::Srgb && c[3] == 255 {
+        // Opaque sRGB decodes and encodes back to its own byte, premultiplied or not.
+        return c.map(|v| v as f32 / 255.0);
+    }
     let a = c[3] as f32 / 255.0;
     if a <= 0.0 {
         return [0.0; 4];
     }
-    let (decoded, round_trip) = tables;
-    if gamut != 0 {
-        let lin = if premultiplied && c[3] != 255 {
+    if gamut != Gamut::Srgb {
+        let lin = if alpha == Alpha::Premultiplied && c[3] != 255 {
             [
                 decoded[c[0] as usize] / a,
                 decoded[c[1] as usize] / a,
@@ -77,15 +104,15 @@ pub(super) fn decode_texel_bytes(
                 decoded[c[2] as usize],
             ]
         };
-        let [r, g, b] = if gamut == 2 {
-            rune_core::color::linear_bt2020_to_srgb(lin)
-        } else {
-            rune_core::color::linear_p3_to_srgb(lin)
+        let [r, g, b] = match gamut {
+            Gamut::DisplayP3 => rune_core::color::linear_p3_to_srgb(lin),
+            Gamut::Bt2020 => rune_core::color::linear_bt2020_to_srgb(lin),
+            Gamut::Srgb => lin,
         };
         let enc = |v: f32| rune_core::color::srgb_encode(v.clamp(0.0, 1.0)) * a;
         return [enc(r), enc(g), enc(b), a];
     }
-    if !premultiplied {
+    if alpha == Alpha::Straight {
         return [
             (c[0] as f32 / 255.0) * a,
             (c[1] as f32 / 255.0) * a,
@@ -93,26 +120,14 @@ pub(super) fn decode_texel_bytes(
             a,
         ];
     }
-    if c[3] == 255 {
-        return [
-            round_trip[c[0] as usize],
-            round_trip[c[1] as usize],
-            round_trip[c[2] as usize],
-            1.0,
-        ];
-    }
     let e = |v: u8| rune_core::color::srgb_encode((decoded[v as usize] / a).clamp(0.0, 1.0)) * a;
     [e(c[0]), e(c[1]), e(c[2]), a]
 }
 
-/// Each byte's sRGB decode (what an `Rgba8UnormSrgb` texel reads as) and its encode back.
-pub(super) fn srgb_tables() -> &'static ([f32; 256], [f32; 256]) {
-    static TABLES: std::sync::OnceLock<([f32; 256], [f32; 256])> = std::sync::OnceLock::new();
-    TABLES.get_or_init(|| {
-        let decoded: [f32; 256] =
-            std::array::from_fn(|v| rune_core::color::srgb_decode(v as f32 / 255.0));
-        (decoded, decoded.map(rune_core::color::srgb_encode))
-    })
+/// Each byte's sRGB decode (what an `Rgba8UnormSrgb` texel reads as).
+pub(super) fn srgb_table() -> &'static [f32; 256] {
+    static TABLE: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| std::array::from_fn(|v| rune_core::color::srgb_decode(v as f32 / 255.0)))
 }
 
 /// Wraps integer texel index `k` into `[0, n)` (`n >= 1`), mirroring `shader.wgsl` `wrap_texel`.
@@ -145,8 +160,8 @@ fn sample_bilinear(
     tx: [i32; 2],
     ty: [i32; 2],
     f: [f32; 2],
-    pm: bool,
-    gamut: u8,
+    pm: Alpha,
+    gamut: Gamut,
 ) -> [f32; 4] {
     let top = mix4(
         image_texel(page, [tx[0], ty[0]], pm, gamut),
@@ -196,7 +211,7 @@ pub fn image(
     } else {
         0
     };
-    let pm = (flags & shader_consts::IMAGE_FLAG_PREMULTIPLIED) != 0;
+    let pm = image_alpha_from_flags(flags);
     let tinted = (flags & shader_consts::IMAGE_FLAG_TINT) != 0;
     let invert = (flags & shader_consts::IMAGE_FLAG_INVERT) != 0;
     let pixel_centred = p[0].is_finite()

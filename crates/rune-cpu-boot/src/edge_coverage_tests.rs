@@ -20,9 +20,9 @@ use rune_paint::{
 };
 use rune_text::Atlas;
 
-const CLEAR: [f32; 4] = [0.12, 0.18, 0.24, 1.0];
+pub(super) const CLEAR: [f32; 4] = [0.12, 0.18, 0.24, 1.0];
 
-fn rect_inst(rect: [f32; 4], fill: [f32; 4], radii: [f32; 4], clip: [f32; 4], fade: [u32; 4]) -> Instance {
+pub(super) fn rect_inst(rect: [f32; 4], fill: [f32; 4], radii: [f32; 4], clip: [f32; 4], fade: [u32; 4]) -> Instance {
     Instance {
         rect,
         radii,
@@ -97,7 +97,12 @@ fn dashed_inst(
 
 /// Brute-force per-pixel reference rasterizer for `TOP` box primitives: no tile-edge culling,
 /// no `ShadowRow`, no hole skipping, no flat-span fill, no dashed interior skip.
-fn ref_paint_top(instances: &[Instance], size: (u32, u32), clear: [f32; 4]) -> Vec<u8> {
+pub(super) fn ref_paint_top(instances: &[Instance], size: (u32, u32), clear: [f32; 4]) -> Vec<u8> {
+    ref_paint_clipped(instances, size, clear, false, Clip::of)
+}
+
+/// [`ref_paint_top`], dithered or not, with each instance's clip taken by `clip_of`.
+pub(super) fn ref_paint_clipped(instances: &[Instance], size: (u32, u32), clear: [f32; 4], dither: bool, clip_of: impl Fn(&Instance) -> Clip) -> Vec<u8> {
     let (w, h) = size;
     let c = clear.map(|v| v.clamp(0.0, 1.0) * 255.0);
     let clear_px = [blend::q(c[2]), blend::q(c[1]), blend::q(c[0]), blend::q(c[3])];
@@ -111,12 +116,12 @@ fn ref_paint_top(instances: &[Instance], size: (u32, u32), clear: [f32; 4]) -> V
         if b[2] <= b[0] || b[3] <= b[1] {
             continue;
         }
-        let clip = Clip::of(i);
+        let clip = clip_of(i);
         for y in b[1] as u32..b[3] as u32 {
             let py = y as f32 + 0.5;
             for x in b[0] as u32..b[2] as u32 {
                 let px = x as f32 + 0.5;
-                let col = shade::boxes(i, kind, [px, py]);
+                let col = shade::boxes_dithered(i, kind, [px, py], dither, true);
                 if col == [0.0; 4] {
                     continue;
                 }
@@ -137,7 +142,7 @@ fn ref_paint_top(instances: &[Instance], size: (u32, u32), clear: [f32; 4]) -> V
 }
 
 /// Brute-force `Rgba16Float` layer reference rasterizer for `depth > 0` parity checks.
-fn ref_paint_in_layer(
+pub(super) fn ref_paint_in_layer(
     inner: &[Instance],
     opacity: f32,
     layer_clip: [f32; 4],
@@ -204,7 +209,7 @@ fn ref_paint_in_layer(
     buf
 }
 
-fn paint_cpu(instances: &[Instance], size: (u32, u32), clear: [f32; 4], threads: usize) -> (Vec<u8>, Report) {
+pub(super) fn paint_cpu(instances: &[Instance], size: (u32, u32), clear: [f32; 4], threads: usize) -> (Vec<u8>, Report) {
     let (atlas, images) = (Atlas::new(), ImageAtlas::default());
     let scene = Scene::new(instances, &atlas, &images, size, clear).srgb_blend(true).dither(false);
     let mut out = vec![0u8; (size.0 * size.1 * 4) as usize];
@@ -651,7 +656,7 @@ fn continuous_corner_shadow_hole_exterior_bound_pixel_equivalence() {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn radial_inst(
+pub(super) fn radial_inst(
     rect: [f32; 4],
     radii: [f32; 4],
     fill: [f32; 4],

@@ -87,3 +87,15 @@ fn premultiplied_transparent_stop_interpolates_without_dark_fringe() {
     assert!(mid[2].abs() < 1e-5);
     assert!((mid[3] - 0.5).abs() < 1e-5);
 }
+
+#[test]
+fn axis_angles_have_an_exact_direction_and_others_keep_theirs() {
+    let axes = [(0.0, [0.0, -1.0]), (FRAC_PI_2, [1.0, 0.0]), (PI, [0.0, 1.0]), (-FRAC_PI_2, [-1.0, 0.0]), (3.0 * FRAC_PI_2, [-1.0, 0.0]), (2.0 * PI, [0.0, -1.0])];
+    for (angle, dir) in axes {
+        assert_eq!(super::angle_direction(angle), dir, "{angle}");
+    }
+    for angle in [1e-5, 0.7, FRAC_PI_2 + 1e-5, PI - 1e-5] {
+        let (sin, cos) = angle.sin_cos();
+        assert_eq!(super::angle_direction(angle), [sin, -cos], "{angle}");
+    }
+}

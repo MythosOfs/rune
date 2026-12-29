@@ -414,8 +414,7 @@ impl PaintBuildPrimitivesColdCoreExt for RuntimeCore {
                         }
                     }
                     crate::el::GradientGeometry::Linear { angle } => {
-                        let (sin, cos) = angle.sin_cos();
-                        let (dx, dy) = (sin, -cos);
+                        let [dx, dy] = crate::gradient::angle_direction(angle);
                         let span = (dx.abs() * w + dy.abs() * h).max(1e-3);
                         ([r[0], r[1], w, h], radii, [dx / span, dy / span, 0.0, slant])
                     }

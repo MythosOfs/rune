@@ -86,7 +86,7 @@ impl Painter<'_, '_> {
     pub(super) fn draw_cold(&mut self, i: &Instance, kind: Kind, sid: u16, r: [u32; 4], clip: &Clip) {
         match kind {
             Kind::Radial => {
-                let solid = (sid == 0 && (i.uv[2] != 0.0 || i.uv[3] == 0.0)).then(|| Solid {
+                let solid = (i.uv[2] != 0.0 || i.uv[3] == 0.0).then(|| Solid {
                     edges: [i.rect[0], i.rect[1], i.rect[0] + i.rect[2], i.rect[1] + i.rect[3]],
                     radii: i.radii,
                     inset: i.params[2].max(shader_consts::SOFT_MIN),
@@ -118,7 +118,7 @@ impl Painter<'_, '_> {
             Kind::Effect => {
                 if !self.scene.cpu_effects && let Some(fb) = i.effect_fallback_rect() {
                     let fb_clip = Clip::of_spatial(self.scene.spatial_nodes, sid, &fb, self.scene.fade_stops);
-                    self.shaded(&fb, Kind::Rect, r, &fb_clip, (sid == 0).then(|| interior(&fb)).flatten());
+                    self.shaded(&fb, Kind::Rect, r, &fb_clip, interior(&fb));
                 }
             }
             Kind::Rect | Kind::Shadow | Kind::Glyph | Kind::Gradient | Kind::Image
