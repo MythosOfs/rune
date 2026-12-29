@@ -370,8 +370,7 @@ fn reference_try_push_rect_gradient(
     }
     let uv = match gradient.kind() {
         crate::shape::GradientKind::LinearAngle { angle } => {
-            let (sin, cos) = angle.sin_cos();
-            let (dx, dy) = (sin, -cos);
+            let [dx, dy] = rune_core::gradient::angle_direction(angle);
             let span = (dx.abs() * bw + dy.abs() * bh).max(1e-3);
             [dx / span, dy / span, 0.0, 0.0]
         }

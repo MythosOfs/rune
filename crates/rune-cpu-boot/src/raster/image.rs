@@ -2,7 +2,7 @@
 //! `RGBA -> BGRA` span swizzling, and exact scalar fallback for edges, filters, tints, wraps,
 //! Display P3, and scratch layers.
 
-use super::Painter;
+use super::{Painter, TILE_W};
 use super::segments::row_segments;
 use super::super::blend;
 use super::super::shade::{
@@ -88,13 +88,12 @@ impl Painter<'_, '_> {
                 }
                 let mid_a = ia.max(va);
                 let mid_b = ib.min(vb);
-                for x in mid_a..mid_b {
-                    let c = row.sample_interior(&prep, x as f32 + 0.5);
-                    if c == [0.0; 4] {
-                        continue;
-                    }
-                    self.stats.shaded_px += 1;
-                    self.put(x, y, if row_alpha == 1.0 { c } else { c.map(|v| v * row_alpha) });
+                if mid_b > mid_a {
+                    let mut colours = [[0.0; 4]; TILE_W as usize];
+                    let colours = &mut colours[..(mid_b - mid_a) as usize];
+                    row.sample_interior_row(&prep, mid_a, colours);
+                    self.stats.shaded_px += colours.iter().filter(|c| **c != [0.0; 4]).count() as u64;
+                    self.put_row(mid_a, y, colours, row_alpha);
                 }
                 let right_start = ib.clamp(va, vb);
                 if right_start < vb {

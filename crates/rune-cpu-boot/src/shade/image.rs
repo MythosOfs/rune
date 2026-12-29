@@ -44,11 +44,11 @@ fn image_texel(
         [c[0], c[1], c[2], c[3]],
         premultiplied,
         gamut,
-        srgb_tables(),
+        srgb_table(),
     )
 }
 
-/// Decodes one `Rgba8UnormSrgb` texel using pre-fetched sRGB tables. Straight-alpha sRGB uses
+/// Decodes one `Rgba8UnormSrgb` texel using the pre-fetched sRGB table. Straight-alpha sRGB uses
 /// exact `byte / 255.0` (matching `shader.wgsl`'s `images_plain` view); premultiplied and
 /// wide-gamut (`gamut == 1` Display P3, `gamut == 2` BT.2020) keep hardware decode + `srgb_encode`.
 #[inline]
@@ -56,13 +56,16 @@ pub(super) fn decode_texel_bytes(
     c: [u8; 4],
     premultiplied: bool,
     gamut: u8,
-    tables: &([f32; 256], [f32; 256]),
+    decoded: &[f32; 256],
 ) -> [f32; 4] {
+    if gamut == 0 && c[3] == 255 {
+        // Opaque sRGB decodes and encodes back to its own byte, premultiplied or not.
+        return c.map(|v| v as f32 / 255.0);
+    }
     let a = c[3] as f32 / 255.0;
     if a <= 0.0 {
         return [0.0; 4];
     }
-    let (decoded, round_trip) = tables;
     if gamut != 0 {
         let lin = if premultiplied && c[3] != 255 {
             [
@@ -93,26 +96,14 @@ pub(super) fn decode_texel_bytes(
             a,
         ];
     }
-    if c[3] == 255 {
-        return [
-            round_trip[c[0] as usize],
-            round_trip[c[1] as usize],
-            round_trip[c[2] as usize],
-            1.0,
-        ];
-    }
     let e = |v: u8| rune_core::color::srgb_encode((decoded[v as usize] / a).clamp(0.0, 1.0)) * a;
     [e(c[0]), e(c[1]), e(c[2]), a]
 }
 
-/// Each byte's sRGB decode (what an `Rgba8UnormSrgb` texel reads as) and its encode back.
-pub(super) fn srgb_tables() -> &'static ([f32; 256], [f32; 256]) {
-    static TABLES: std::sync::OnceLock<([f32; 256], [f32; 256])> = std::sync::OnceLock::new();
-    TABLES.get_or_init(|| {
-        let decoded: [f32; 256] =
-            std::array::from_fn(|v| rune_core::color::srgb_decode(v as f32 / 255.0));
-        (decoded, decoded.map(rune_core::color::srgb_encode))
-    })
+/// Each byte's sRGB decode (what an `Rgba8UnormSrgb` texel reads as).
+pub(super) fn srgb_table() -> &'static [f32; 256] {
+    static TABLE: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| std::array::from_fn(|v| rune_core::color::srgb_decode(v as f32 / 255.0)))
 }
 
 /// Wraps integer texel index `k` into `[0, n)` (`n >= 1`), mirroring `shader.wgsl` `wrap_texel`.

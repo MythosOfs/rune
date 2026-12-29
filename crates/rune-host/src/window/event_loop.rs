@@ -30,6 +30,8 @@ use super::Factory;
     #[doc(hidden)] pub open_inactive: bool,
     #[doc(hidden)] pub single_instance_dbus: bool,
     #[doc(hidden)] pub prewarm: bool,
+    /// The app's window needs its GPU from the first frame (`GpuLossPolicy::Terminal`).
+    #[doc(hidden)] pub terminal_gpu: bool,
     #[doc(hidden)] pub opens_at_launch: bool,
     #[doc(hidden)] pub cpu_first: crate::CpuFirst,
     #[cfg(not(target_arch = "wasm32"))]
@@ -50,6 +52,7 @@ impl LaunchConfig {
             open_inactive: app.open_inactive,
             single_instance_dbus: app.single_instance_dbus,
             prewarm: app.gpu.is_none() && opens_at_launch,
+            terminal_gpu: matches!(app.gpu_loss_policy, crate::GpuLossPolicy::Terminal),
             opens_at_launch,
             cpu_first: app.cpu_first,
             fonts: app.spec.fonts,
@@ -66,6 +69,7 @@ impl LaunchConfig {
             open_inactive: false,
             single_instance_dbus: true,
             prewarm: opens_at_launch,
+            terminal_gpu: false,
             opens_at_launch,
             cpu_first,
             #[cfg(not(target_arch = "wasm32"))]
@@ -75,6 +79,18 @@ impl LaunchConfig {
             #[cfg(not(target_arch = "wasm32"))]
             stall_watchdog: None,
         }
+    }
+
+    /// Whether the launch starts a GPU device beside the event loop. On Linux a window that opens
+    /// on the CPU starts it after its first frame (`window::linux::handover`): loading the Vulkan
+    /// drivers holds the dynamic linker's lock and the address space's, which that frame's own
+    /// threads and buffers wait for.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[doc(hidden)] pub fn prewarms_gpu(&self, linux: bool, cpu_first_env: Option<&str>) -> bool {
+        let opens_on_cpu = cfg!(feature = "cpu-boot")
+            && !self.terminal_gpu
+            && self.cpu_first.resolve(cpu_first_env) != crate::CpuFirst::Off;
+        self.prewarm && !(linux && opens_on_cpu)
     }
 
     #[cfg(any(target_os = "macos", test, feature = "test-hooks"))]
@@ -200,7 +216,7 @@ fn run_configured(
     // SkyLight off the main thread, preserving macOS Dock handoff while maximizing overlap with
     // AppKit startup. On macOS, `prewarm_gpu_for` skips `CpuFirst::Only` synchronously and defers
     // the Metal device probe to the worker thread (returning immediately if already started).
-    if config.prewarm {
+    if config.prewarms_gpu(cfg!(target_os = "linux"), crate::env::var("RUNE_CPU_FIRST").as_deref()) {
         crate::render::prewarm_gpu_for(config.cpu_first);
     }
     if config.opens_at_launch {

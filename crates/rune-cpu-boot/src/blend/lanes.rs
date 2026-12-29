@@ -32,7 +32,7 @@ fn run_quads(n: usize, f: impl FnOnce(usize)) -> usize {
 
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
-pub(super) fn has_avx2() -> bool {
+pub(in super::super) fn has_avx2() -> bool {
     if cfg!(target_feature = "avx2") {
         return true;
     }

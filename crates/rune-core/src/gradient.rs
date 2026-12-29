@@ -19,6 +19,23 @@ pub struct Gradient {
     stops: Vec<(f32, Color)>,
 }
 
+/// The direction `[x, y]` (y down) a CSS gradient `angle` runs in. The four axis directions come
+/// back exact: `sin` and `cos` of a rounded `PI` leave about `1e-7`, which tilts a gradient by far
+/// less than a colour step but hides that its rows or columns are one colour.
+#[doc(hidden)]
+#[inline]
+pub fn angle_direction(angle: f32) -> [f32; 2] {
+    const AXIS_EPSILON: f32 = 1e-6;
+    let (sin, cos) = angle.sin_cos();
+    if sin.abs() <= AXIS_EPSILON {
+        [0.0, -cos.signum()]
+    } else if cos.abs() <= AXIS_EPSILON {
+        [sin.signum(), 0.0]
+    } else {
+        [sin, -cos]
+    }
+}
+
 impl Hash for Gradient {
     fn hash<H: Hasher>(&self, state: &mut H) {
         hash_bits(self.angle).hash(state);
@@ -151,8 +168,7 @@ impl Gradient {
         if self.stops.is_empty() {
             return [0.0; 4];
         }
-        let (sin, cos) = self.angle.sin_cos();
-        let (dx, dy) = (sin, -cos);
+        let [dx, dy] = angle_direction(self.angle);
         let span = (dx.abs() * bounds[2] + dy.abs() * bounds[3]).max(1e-3);
         let cx = bounds[0] + bounds[2] * 0.5;
         let cy = bounds[1] + bounds[3] * 0.5;

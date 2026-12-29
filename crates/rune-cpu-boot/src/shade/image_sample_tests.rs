@@ -1,6 +1,8 @@
 use super::super::super::{Image, Scene, Target, blend, paint};
 use super::super::Clip;
-use super::{PreparedImage, is_span_opaque, swizzle_opaque_rgba_to_bgra};
+use super::{
+    PreparedImage, decode_texel_bytes, is_span_opaque, srgb_table, swizzle_opaque_rgba_to_bgra,
+};
 use rune_image::pixels::{ImageAtlas, Pixels};
 use rune_paint::shader_consts as sc;
 use rune_paint::{Instance, KIND_IMAGE, KIND_RECT, LayerSpec, NO_CLIP, pack_fade};
@@ -119,14 +121,16 @@ fn assert_matches_oracle(
 }
 
 #[test]
-fn srgb_round_trip_matches_opaque_byte_swizzle_for_all_256_values() {
-    let (_, round_trip) = super::super::image::srgb_tables();
+fn opaque_texels_match_the_byte_swizzle_and_the_srgb_round_trip_for_all_256_values() {
+    let decoded = srgb_table();
     for b in 0u8..=255 {
-        assert_eq!(
-            blend::q(round_trip[b as usize] * 255.0),
-            b,
-            "sRGB decode->encode->quantize must preserve opaque byte {b} bit-exactly"
-        );
+        let round_trip = rune_core::color::srgb_encode(decoded[b as usize]);
+        for premultiplied in [false, true] {
+            let [v, .., a] = decode_texel_bytes([b, b, b, 255], premultiplied, 0, decoded);
+            assert_eq!(blend::q(v * 255.0), b, "opaque byte {b} must be preserved");
+            assert_eq!(a, 1.0);
+            assert!((v - round_trip).abs() < 1e-6, "byte {b}: {v} is not {round_trip}");
+        }
     }
     let src = [[10u8, 20, 30, 255], [200, 100, 50, 255], [0, 255, 128, 255]];
     assert!(is_span_opaque(&src));
@@ -352,6 +356,22 @@ fn scaled_and_filtered_images_nearest_and_bilinear_match_oracle() {
         (w, h),
         clear,
     );
+}
+
+#[test]
+fn bilinear_rows_match_oracle_across_scales_opacity_and_fades() {
+    let mut images = ImageAtlas::default();
+    let src = place_pixels(&mut images, 90, 60, make_rgba_pattern(90, 60, |x, y| (x * 37 + y * 11) as u8));
+    let clip = [3.0, 4.0, 197.0, 117.0];
+    for flags in [0, sc::IMAGE_FLAG_PREMULTIPLIED, sc::IMAGE_FLAG_DISPLAY_P3, sc::IMAGE_FLAG_INVERT] {
+        for rect in [[0.0, 0.0, 200.0, 120.0], [2.3, 1.7, 190.4, 110.9], [5.0, 5.0, 91.0, 61.0], [7.5, 3.0, 29.0, 20.0], [-40.0, -9.5, 700.0, 300.0]] {
+            for (opacity, fade) in [(1.0, [0; 4]), (0.37, pack_fade([0.0, 40.0, 0.0, 40.0], clip, clip))] {
+                let mut i = image_inst(rect, src, flags, 1);
+                (i.fill[3], i.clip, i.fade) = (opacity, clip, fade);
+                assert_matches_oracle(&format!("{flags} {rect:?} {opacity}"), &[i], &images, (200, 120), [0.07, 0.11, 0.16, 1.0]);
+            }
+        }
+    }
 }
 
 #[test]

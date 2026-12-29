@@ -5,7 +5,7 @@
 //! interior eligibility once per instance instead of repeating them per pixel, keeping exact
 //! bit-for-bit equivalence with [`super::image`].
 
-use super::image::{decode_texel_bytes, image_gamut_from_flags, srgb_tables, wrap_texel};
+use super::image::{decode_texel_bytes, image_gamut_from_flags, srgb_table, wrap_texel};
 use super::super::bin::Solid;
 use super::{clamp01, mix4, scale4, sd_rounded};
 use rune_paint::{Instance, shader_consts};
@@ -52,7 +52,7 @@ pub(crate) struct PreparedImage<'p> {
     gamut: u8,
     wrap: u32,
     fill_finite: bool,
-    tables: &'static ([f32; 256], [f32; 256]),
+    decoded: &'static [f32; 256],
     direct_1to1: Option<Direct1to1>,
     interior: Option<Solid>,
 }
@@ -202,7 +202,7 @@ impl<'p> PreparedImage<'p> {
             gamut,
             wrap,
             fill_finite: i.fill.iter().all(|v| v.is_finite()),
-            tables: srgb_tables(),
+            decoded: srgb_table(),
             direct_1to1,
             interior,
         })
@@ -247,7 +247,7 @@ impl<'p> PreparedImage<'p> {
                 a,
             ];
         }
-        let (decoded, _) = self.tables;
+        let decoded = self.decoded;
         let e = |v: u8| rune_core::color::srgb_encode((decoded[v as usize] / a).clamp(0.0, 1.0)) * a;
         [e(px[0]), e(px[1]), e(px[2]), a]
     }
@@ -281,7 +281,7 @@ impl<'p> PreparedImage<'p> {
             [c[0], c[1], c[2], c[3]],
             self.premultiplied,
             self.gamut,
-            self.tables,
+            self.decoded,
         )
     }
 
@@ -437,6 +437,76 @@ impl<'p> ImageRow<'p> {
             c
         } else {
             scale4(c, prep.fill[3])
+        }
+    }
+
+    /// [`Self::sample_interior`] for the pixels from `x0` on, one per slot of `out`. A plain
+    /// bilinear row keeps the texel column its neighbour already decoded.
+    #[inline]
+    pub(crate) fn sample_interior_row(
+        &self,
+        prep: &PreparedImage<'p>,
+        x0: u32,
+        out: &mut [[f32; 4]],
+    ) {
+        #[cfg(target_arch = "x86_64")]
+        if super::super::blend::has_avx2() {
+            // SAFETY: AVX2 was just detected.
+            #[allow(unsafe_code, reason = "a safe body, compiled with AVX2 behind its detection")]
+            return unsafe { self.sample_interior_row_avx2(prep, x0, out) };
+        }
+        self.sample_interior_row_any(prep, x0, out);
+    }
+
+    /// The same Rust with AVX2 allowed (never fused), so `floor` and the mixes stay inline.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    fn sample_interior_row_avx2(&self, prep: &PreparedImage<'p>, x0: u32, out: &mut [[f32; 4]]) {
+        self.sample_interior_row_any(prep, x0, out);
+    }
+
+    #[inline(always)]
+    fn sample_interior_row_any(&self, prep: &PreparedImage<'p>, x0: u32, out: &mut [[f32; 4]]) {
+        if prep.wrap > 1 || prep.nearest_at_centres || prep.tinted || prep.invert {
+            for (x, c) in (x0..).zip(out) {
+                *c = self.sample_interior(prep, x as f32 + 0.5);
+            }
+            return;
+        }
+        let column = |tx: i32| {
+            [
+                prep.texel_from_row(self.row0, tx),
+                prep.texel_from_row(self.row1, tx),
+            ]
+        };
+        let mut left = (i32::MIN, [[0.0; 4]; 2]);
+        let mut right = left;
+        for (x, c) in (x0..).zip(out) {
+            let uv_x = (x as f32 + 0.5 - prep.rect[0]) * prep.uv[2] / prep.rect[2];
+            if !uv_x.is_finite() {
+                *c = [0.0; 4];
+                continue;
+            }
+            let local_x = uv_x - 0.5;
+            let base_x = local_x.floor();
+            let fx = local_x - base_x;
+            let bx = prep.lo[0].saturating_add(base_x as i32);
+            let tx0 = bx.clamp(prep.lo[0], prep.hi[0]);
+            let tx1 = bx.saturating_add(1).clamp(prep.lo[0], prep.hi[0]);
+            if left.0 != tx0 {
+                left = if right.0 == tx0 { right } else { (tx0, column(tx0)) };
+            }
+            if right.0 != tx1 {
+                right = if left.0 == tx1 { left } else { (tx1, column(tx1)) };
+            }
+            let top = mix4(left.1[0], right.1[0], fx);
+            let bottom = mix4(left.1[1], right.1[1], fx);
+            let texel = mix4(top, bottom, self.fy);
+            *c = if prep.fill[3] == 1.0 {
+                texel
+            } else {
+                scale4(texel, prep.fill[3])
+            };
         }
     }
 

@@ -42,6 +42,7 @@ Detailed per-subsystem invariants referenced from `AGENTS.md`. Verify the sectio
   - `GiveBackAll` / `release_hidden`: drops GPU targets and CPU backing while preserving IDs, focus, scroll and timers.
 - **Launch prewarm (`crates/rune/src/window/event_loop.rs`, `crates/rune/src/app/run.rs`):**
   - `opens_at_launch()` skips `prewarm_gpu()` on windowless launches (`discard_prewarm()` handles headless runs).
+  - Linux windows that open on `CpuPainter` skip the launch prewarm (`LaunchConfig::prewarms_gpu`) and start their device from `linux::handover` after the first frame: loading the Vulkan drivers contends for the dynamic linker's and the address space's locks. `CpuFirst::Off` and `GpuLossPolicy::Terminal` still prewarm.
   - `RunOptions { accessory: true }` suppresses macOS foreground warm-launch; a windowed accessory app still prewarms the GPU.
   - `run_windows_with_cpu_first` / `try_run_windows_with_cpu_first` thread a macOS `CpuFirst` prewarm hint through `prewarm::start_for` so `CpuFirst::Only` skips Metal `prewarm_gpu()` and `CpuFirst::Off` matches `RUNE_CPU_FIRST=off`.
 - **`PaintKeep` buffers (`crates/rune/src/runtime/paint/keep.rs`):**

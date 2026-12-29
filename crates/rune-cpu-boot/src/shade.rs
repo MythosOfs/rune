@@ -620,6 +620,33 @@ pub(super) fn linear_row_outside(i: &Instance, py: f32, x0: f32, x1: f32) -> boo
         || (t1_raw >= thr && ta >= t1_raw - off && tb >= t1_raw - off)
 }
 
+/// The pixels of row `py` in `x0..x1` that a linear `KIND_RADIAL` segment with finite geometry
+/// and `uv[0] != 0` draws, `[from, to)`: `radial`'s open-stop test, searched instead of taken at
+/// every pixel. Each step of `t` rounds monotonically, so `t` never turns back along the row.
+pub(super) fn linear_row_drawn(i: &Instance, py: f32, x0: u32, x1: u32) -> (u32, u32) {
+    let half = [i.rect[2] * 0.5, i.rect[3] * 0.5];
+    let qy = py - (i.rect[1] + half[1]);
+    let t = |x: u32| 0.5 + ((x as f32 + 0.5 - (i.rect[0] + half[0])) * i.uv[0] + qy * i.uv[1]);
+    let rising = i.uv[0] > 0.0;
+    // The first pixel at or past stop `at` going the way `t` rises, or below it where it falls.
+    let crossing = |at: f32| {
+        let (mut lo, mut hi) = (x0, x1);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if (t(mid) >= at) == rising { hi = mid } else { lo = mid + 1 }
+        }
+        lo
+    };
+    let stop = |raw: f32| {
+        (raw >= shader_consts::RADIAL_OPEN_THRESHOLD)
+            .then(|| crossing(raw - shader_consts::RADIAL_OPEN_OFFSET))
+    };
+    let (lower, upper) = (stop(i.params[0]), stop(i.params[3]));
+    let (from, to) = if rising { (lower, upper) } else { (upper, lower) };
+    let from = from.unwrap_or(x0);
+    (from, to.unwrap_or(x1).max(from))
+}
+
 #[cfg(test)]
 #[path = "shade_tests.rs"]
 mod tests;

@@ -64,6 +64,10 @@ mod edge_coverage_tests;
 #[cfg(test)]
 mod image_stamps_tests;
 #[cfg(test)]
+mod linear_tests;
+#[cfg(test)]
+mod spatial_tests;
+#[cfg(test)]
 mod software_fx_tests;
 #[cfg(test)]
 mod tests;

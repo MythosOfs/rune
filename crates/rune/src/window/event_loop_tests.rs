@@ -386,6 +386,26 @@ fn launch_config_for_windows_honors_cpu_first_and_env_override() {
     }
 }
 
+#[cfg(all(feature = "cpu-boot", not(target_arch = "wasm32")))]
+#[test]
+fn linux_cpu_first_launch_leaves_the_gpu_until_after_the_first_frame() {
+    use crate::CpuFirst;
+    let cfg = |mode| LaunchConfig::for_windows(crate::RunOptions::default(), mode);
+    for mode in [CpuFirst::Auto, CpuFirst::Gpu, CpuFirst::Only] {
+        assert!(!cfg(mode).prewarms_gpu(true, None), "{mode:?} opens on the CPU");
+        assert!(cfg(mode).prewarms_gpu(false, None), "{mode:?} elsewhere is unchanged");
+    }
+    assert!(cfg(CpuFirst::Off).prewarms_gpu(true, None));
+    assert!(cfg(CpuFirst::Auto).prewarms_gpu(true, Some("off")));
+    assert!(!cfg(CpuFirst::Off).prewarms_gpu(true, Some("auto")));
+
+    let app = || App::new(crate::AppSpec::new("gpu", (200.0, 100.0), || (), |_, _| crate::el()));
+    assert!(!LaunchConfig::for_app(&app()).prewarms_gpu(true, None));
+    let terminal = app().gpu_loss_policy(crate::GpuLossPolicy::Terminal);
+    assert!(LaunchConfig::for_app(&terminal).prewarms_gpu(true, None));
+    assert!(!LaunchConfig::for_app(&app().windowless()).prewarms_gpu(true, Some("off")));
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn launch_config_forwards_custom_app_fonts_and_defaults_to_empty() {
