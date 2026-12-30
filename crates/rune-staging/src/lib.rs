@@ -686,13 +686,14 @@ impl Inner {
             encoder.on_submitted_work_done(move || guard.complete());
         }
         let uploaded_bytes = std::mem::take(&mut self.staged_bytes);
-        let trim_normal = matches!(
-            ring::step(&mut self.normal, ring::Event::Flush { uploaded_bytes }),
-            Some(ring::Effect::TrimToSmallActive)
-        );
+        let flushing: u64 = self.active.iter().map(|c| c.buffer.size()).filter(|&size| size <= KEEP_CHUNK_MAX).sum();
+        if uploaded_bytes > ring::ACTIVE_SMALL_FLUSH_BYTES && flushing + returned.normal_in_flight_bytes() > KEEP_BYTES {
+            ring::step(&mut self.normal, ring::Event::Overflow);
+        }
+        let trim_normal = ring::step(&mut self.normal, ring::Event::Flush { uploaded_bytes });
         let normal_keep_chunk_max = self.normal.keep_chunk_max();
-        if trim_normal {
-            returned.invalidate_normal_burst(atomics);
+        if let Some(trim) = trim_normal {
+            if trim == ring::Effect::TrimToSmallActive { returned.invalidate_normal_burst(atomics); }
             self.receive(atomics, returned, retired);
             ring::trim_active_free(
                 &mut self.free,

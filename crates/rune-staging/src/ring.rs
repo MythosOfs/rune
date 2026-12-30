@@ -29,6 +29,12 @@ pub(crate) const ACTIVE_SMALL_KEEP_BYTES: u64 = 3 * SMALL_ACTIVE_CHUNK_MAX;
 /// (`128 KiB` / `256 KiB`) stepping-stone free chunks so the ring converges to `1–3` chunks.
 pub(crate) const CONSOLIDATE_MIN_CHUNK_BYTES: u64 = SMALL_ACTIVE_CHUNK_MAX;
 
+/// Free bytes and chunks kept while frames need more than `KEEP_BYTES`: two bursts of eight 1 MiB chunks.
+pub(crate) const HEAVY_KEEP_BYTES: u64 = 16 << 20;
+pub(crate) const HEAVY_KEEP_CHUNKS: usize = 16;
+/// Flushes since the last such frame after which the ring falls back to `KEEP_BYTES` (1 s at 120 Hz).
+pub(crate) const HEAVY_LIGHT_FLUSHES: u32 = 120;
+
 const _: () = assert!(ACTIVE_SMALL_FLUSHES >= 2);
 const _: () = assert!(SMALL_ACTIVE_CHUNK_MAX == ACTIVE_SMALL_FLUSH_BYTES);
 const _: () = assert!(IDLE_KEEP_BYTES <= SMALL_ACTIVE_CHUNK_MAX);
@@ -44,6 +50,9 @@ pub(crate) enum State {
     /// Recent flush exceeded `ACTIVE_SMALL_FLUSH_BYTES`; retain up to `KEEP_BYTES` (2 MiB).
     #[default]
     Burst,
+    /// Recent frames had more than `KEEP_BYTES` in use at once, as when a fast image grid uploads
+    /// several images a frame; retain up to `HEAVY_KEEP_BYTES` until `HEAVY_LIGHT_FLUSHES` lighter ones.
+    Heavy { light_flushes: u32 },
     /// Counting consecutive small flushes (`<= ACTIVE_SMALL_FLUSH_BYTES`) before tightening.
     QuietCounting { small_flushes: u32 },
     /// Sustained small active frames (`>= ACTIVE_SMALL_FLUSHES` consecutive small flushes) or
@@ -52,27 +61,54 @@ pub(crate) enum State {
     SmallActive,
 }
 
+/// Retention limits for normal free chunks in one [`State`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Retention {
+    pub(crate) bytes: u64,
+    pub(crate) chunks: usize,
+    pub(crate) chunk_max: u64,
+    pub(crate) prefer_smallest: bool,
+}
+
 impl State {
+    /// Retention limits for this state.
+    pub(crate) fn retention(self) -> Retention {
+        match self {
+            Self::Heavy { .. } => Retention {
+                bytes: HEAVY_KEEP_BYTES,
+                chunks: HEAVY_KEEP_CHUNKS,
+                chunk_max: KEEP_CHUNK_MAX,
+                prefer_smallest: false,
+            },
+            Self::Burst | Self::QuietCounting { .. } => Retention {
+                bytes: KEEP_BYTES,
+                chunks: KEEP_CHUNKS,
+                chunk_max: KEEP_CHUNK_MAX,
+                prefer_smallest: false,
+            },
+            Self::SmallActive => Retention {
+                bytes: ACTIVE_SMALL_KEEP_BYTES,
+                chunks: KEEP_CHUNKS,
+                chunk_max: SMALL_ACTIVE_CHUNK_MAX,
+                prefer_smallest: true,
+            },
+        }
+    }
+
     /// Current total byte retention ceiling for normal free chunks.
     pub(crate) fn keep_bytes(self) -> u64 {
-        match self {
-            Self::Burst | Self::QuietCounting { .. } => KEEP_BYTES,
-            Self::SmallActive => ACTIVE_SMALL_KEEP_BYTES,
-        }
+        self.retention().bytes
     }
 
     /// Maximum single-chunk size eligible for reuse in this state.
     pub(crate) fn keep_chunk_max(self) -> u64 {
-        match self {
-            Self::Burst | Self::QuietCounting { .. } => KEEP_CHUNK_MAX,
-            Self::SmallActive => SMALL_ACTIVE_CHUNK_MAX,
-        }
+        self.retention().chunk_max
     }
 
     /// Whether returning chunks prefer keeping smaller chunks over displacing them with larger
     /// burst chunks.
     pub(crate) fn prefer_smallest(self) -> bool {
-        matches!(self, Self::SmallActive)
+        self.retention().prefer_smallest
     }
 }
 
@@ -80,6 +116,9 @@ impl State {
 pub(crate) enum Event {
     /// A write exceeding `ACTIVE_SMALL_FLUSH_BYTES` is being staged.
     LargeWrite,
+    /// The chunks of a flush above `ACTIVE_SMALL_FLUSH_BYTES` and those still in flight exceed
+    /// `KEEP_BYTES`; comes before its `Flush`.
+    Overflow,
     /// A flush/submit encoded `uploaded_bytes` of staged writes (excluding alignment padding).
     Flush { uploaded_bytes: u64 },
     /// Full trim (`Staging::trim`): reset to `SmallActive` and invalidate in-flight `> IDLE_KEEP_BYTES` returns.
@@ -94,6 +133,8 @@ pub(crate) enum Effect {
     /// Tighten retained normal free chunks down to `ACTIVE_SMALL_KEEP_BYTES` (1.5 MiB) /
     /// `SMALL_ACTIVE_CHUNK_MAX` (512 KiB) and invalidate in-flight `> SMALL_ACTIVE_CHUNK_MAX` burst returns.
     TrimToSmallActive,
+    /// Tighten retained normal free chunks down to `KEEP_BYTES`.
+    TrimToBurst,
     /// Invalidate in-flight `> IDLE_KEEP_BYTES` (256 KiB–2 MiB) returns so they drop on completion.
     InvalidateAboveIdle,
 }
@@ -101,6 +142,11 @@ pub(crate) enum Effect {
 /// Pure transition function for normal active staging ring retention.
 pub(crate) fn step(state: &mut State, event: Event) -> Option<Effect> {
     match (*state, event) {
+        (_, Event::Overflow) => {
+            *state = State::Heavy { light_flushes: 0 };
+            None
+        }
+        (State::Heavy { .. }, Event::LargeWrite) => None,
         (_, Event::LargeWrite) => {
             *state = State::Burst;
             None
@@ -108,6 +154,16 @@ pub(crate) fn step(state: &mut State, event: Event) -> Option<Effect> {
         (_, Event::TrimAll | Event::SoftTrim) => {
             *state = State::SmallActive;
             Some(Effect::InvalidateAboveIdle)
+        }
+        (State::Heavy { light_flushes }, Event::Flush { .. }) => {
+            let next = light_flushes + 1;
+            if next >= HEAVY_LIGHT_FLUSHES {
+                *state = State::Burst;
+                Some(Effect::TrimToBurst)
+            } else {
+                *state = State::Heavy { light_flushes: next };
+                None
+            }
         }
         (_, Event::Flush { uploaded_bytes }) if uploaded_bytes > ACTIVE_SMALL_FLUSH_BYTES => {
             *state = State::Burst;
@@ -162,8 +218,8 @@ pub(crate) fn consolidate_small_chunks(
     evicted
 }
 
-/// Inserts a returned normal (`<= KEEP_CHUNK_MAX`) chunk into `free`, enforcing `KEEP_CHUNKS`,
-/// `state.keep_chunk_max()`, and `state.keep_bytes()`.
+/// Inserts a returned normal (`<= KEEP_CHUNK_MAX`) chunk into `free`, enforcing
+/// [`Retention::chunks`], [`Retention::chunk_max`], and [`Retention::bytes`].
 ///
 /// When accepting a `>= CONSOLIDATE_MIN_CHUNK_BYTES` (`>= 512 KiB`) chunk, consolidates obsolete
 /// `128/256 KiB` stepping-stone chunks (preserving at most one smallest companion chunk when this
@@ -174,8 +230,8 @@ pub(crate) fn consolidate_small_chunks(
 /// smaller chunk returns.
 pub(crate) fn insert_free(free: &mut Vec<Chunk>, chunk: Chunk, state: State, retired: &mut Vec<Chunk>) {
     let size = chunk.buffer.size();
-    let keep_bytes = state.keep_bytes();
-    if size > state.keep_chunk_max() || size > keep_bytes {
+    let Retention { bytes: keep_bytes, chunks: keep_chunks, chunk_max, .. } = state.retention();
+    if size > chunk_max || size > keep_bytes {
         retired.push(chunk);
         return;
     }
@@ -184,14 +240,14 @@ pub(crate) fn insert_free(free: &mut Vec<Chunk>, chunk: Chunk, state: State, ret
         consolidate_small_chunks(free, retired, usize::from(!has_large));
     }
     let mut kept: u64 = free.iter().map(|c| c.buffer.size()).sum();
-    if (free.len() >= KEEP_CHUNKS || kept + size > keep_bytes)
+    if (free.len() >= keep_chunks || kept + size > keep_bytes)
         && free.iter().all(|c| c.buffer.size() == size)
     {
         retired.push(chunk);
         return;
     }
     let prefer_smallest = state.prefer_smallest();
-    while !free.is_empty() && (free.len() >= KEEP_CHUNKS || kept + size > keep_bytes) {
+    while !free.is_empty() && (free.len() >= keep_chunks || kept + size > keep_bytes) {
         let evict = if prefer_smallest {
             let max = free.iter().enumerate().max_by_key(|(_, c)| c.buffer.size());
             if let Some((idx, c)) = max && c.buffer.size() > size {
@@ -212,7 +268,7 @@ pub(crate) fn insert_free(free: &mut Vec<Chunk>, chunk: Chunk, state: State, ret
         kept -= dead.buffer.size();
         retired.push(dead);
     }
-    if free.len() < KEEP_CHUNKS && kept + size <= keep_bytes {
+    if free.len() < keep_chunks && kept + size <= keep_bytes {
         free.push(chunk);
     } else {
         retired.push(chunk);
@@ -304,3 +360,7 @@ pub(crate) fn trim_active_free(
 #[cfg(test)]
 #[path = "ring_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "heavy_tests.rs"]
+mod heavy_tests;

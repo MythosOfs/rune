@@ -1,0 +1,1 @@
+- `rune-staging`: frames that upload several images at once, as a fast-scrolling image grid does, reuse their staging buffers instead of creating new ones on the UI thread each time. The ring keeps up to 16 MiB while such frames recur and returns to 2 MiB after 120 lighter ones, or at once when the window rests.

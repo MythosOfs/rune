@@ -2,7 +2,7 @@
 
 use std::sync::atomic::Ordering;
 
-use crate::{Chunk, IDLE_KEEP_BYTES, IDLE_KEEP_CHUNKS, KEEP_CHUNKS, KeepGen, ReturnedQueue, Staging, StagingAtomics, oversized, ring};
+use crate::{Chunk, IDLE_KEEP_BYTES, IDLE_KEEP_CHUNKS, KEEP_CHUNK_MAX, KEEP_CHUNKS, KeepGen, ReturnedQueue, Staging, StagingAtomics, oversized, ring};
 
 /// Takes `chunks`, just drained from the returned queue, off its residency counters.
 fn release(atomics: &StagingAtomics, chunks: &[Chunk]) {
@@ -88,6 +88,13 @@ impl ReturnedQueue {
         let st = q.as_mut()?;
         let pos = st.in_flight.iter().position(|(k, _)| *k == id)?;
         Some(st.in_flight.swap_remove(pos).1)
+    }
+
+    /// Bytes of normal (`<= KEEP_CHUNK_MAX`) recyclable chunks the GPU still reads from.
+    pub(crate) fn normal_in_flight_bytes(&self) -> u64 {
+        self.lock().as_ref().map_or(0, |st| {
+            st.in_flight.iter().map(|(_, c)| c.buffer.size()).filter(|&size| size <= KEEP_CHUNK_MAX).sum()
+        })
     }
 
     /// Heap capacity in bytes held by the returned and in-flight chunk vectors.
